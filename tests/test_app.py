@@ -61,3 +61,32 @@ def test_bad_key_backs_off():
     client = FakeClient(list_error=ApiError("HTTP 401", 401))
     assert Collector(client, Writer(), 60).poll() == 600
     assert client.calls == []
+
+
+def test_failed_appliance_is_retried_three_times_then_waits():
+    client = FakeClient(ApiError("cannot reach"))
+    collector = Collector(client, Writer(), 3600)
+    assert [collector.poll() for _ in range(4)] == [60, 60, 60, 3600]
+    # Only the first round reads the healthy appliance.
+    assert client.calls == ["12.345", "67.890", "12.345", "12.345", "12.345"]
+    # The next window starts over, with every appliance.
+    assert collector.poll() == 60
+    assert client.calls[-2:] == ["12.345", "67.890"]
+
+
+def test_successful_retry_returns_to_the_interval():
+    client = FakeClient(ApiError("cannot reach"))
+    collector = Collector(client, Writer(), 3600)
+    assert collector.poll() == 60
+    client.error = None
+    assert collector.poll() == 3600
+
+
+def test_unlisted_appliances_are_retried():
+    collector = Collector(FakeClient(list_error=ApiError("cannot reach")), Writer(), 3600)
+    assert [collector.poll() for _ in range(4)] == [60, 60, 60, 3600]
+
+
+def test_rate_limit_waits_one_hourly_window():
+    client = FakeClient(ApiError("HTTP 429", 429))
+    assert Collector(client, Writer(), 3600).poll() == 3600

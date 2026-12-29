@@ -70,8 +70,11 @@ to log points without writing them.
 Liebherr limits the number of calls but does not publish the limit. Each poll is
 one call per appliance, plus the appliance list every 15 minutes. The API
 sometimes does not answer at all, so a request that times out after 10 seconds is
-tried up to three times. After a "too
-many requests" answer the collector waits at least five poll intervals.
+tried up to three times. If an appliance still cannot be read, it is read again
+after 60 seconds, up to three times, before waiting for the next poll. A rejected
+key or a "too many requests" answer is not repeated this way. After a "too many
+requests" answer the collector waits five poll intervals, but no longer than an
+hour, or one interval if that is longer.
 
 ## Tests
 

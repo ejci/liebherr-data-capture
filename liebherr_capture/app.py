@@ -11,13 +11,16 @@ from .points import named, rows
 log = logging.getLogger("liebherr_capture")
 
 DEVICE_REFRESH_S = 900
+# A failed poll is repeated soon, so that it does not leave a long gap.
+RETRY_S = 60
+RETRIES = 3
 # These concern the key, not one appliance, so asking on would not help.
 STOP_STATUSES = (401, 403, 429)
 
 
 def backoff(err: ApiError, interval: float) -> float:
     if err.status == 429:
-        return max(err.retry_after or 0, interval * 5)
+        return max(err.retry_after or 0, min(interval * 5, max(interval, 3600)))
     if err.status in (401, 403):
         return max(600, interval)
     return interval
@@ -29,6 +32,8 @@ class Collector:
         self._clock = clock
         self._devices, self._listed_at = [], None
         self._errors = {}
+        # Appliances to read again, and how often that has been tried.
+        self._pending, self._retries = None, 0
 
     def _failed(self, context: str, err: Exception) -> None:
         """Failures are recorded once, not on every poll while they last."""
@@ -52,15 +57,32 @@ class Collector:
         self._devices = devices
         self._errors.pop("list devices", None)
 
+    def _next(self, pending, failed: bool) -> float:
+        if failed and self._retries < RETRIES:
+            self._retries += 1
+            self._pending = pending
+            return min(RETRY_S, self._interval)
+        self._pending, self._retries = None, 0
+        return self._interval
+
+    def _stop(self, err: ApiError) -> float:
+        self._pending, self._retries = None, 0
+        return backoff(err, self._interval)
+
     def poll(self) -> float:
-        """One round. Returns the seconds to wait before the next one."""
+        """One round, or a repeat of what failed in the last one. Returns the
+        seconds to wait before the next call."""
+        failed, unlisted = set(), False
         try:
             self._refresh()
         except Exception as err:
             self._failed("list devices", err)
             if isinstance(err, ApiError) and err.status in STOP_STATUSES:
-                return backoff(err, self._interval)
+                return self._stop(err)
+            unlisted = not self._devices
         for name, kind, device_id, model in self._devices:
+            if self._pending is not None and device_id not in self._pending:
+                continue
             context = f"poll {name}"
             try:
                 points = build_points(
@@ -70,8 +92,9 @@ class Collector:
             except Exception as err:
                 self._failed(context, err)
                 if isinstance(err, ApiError) and err.status in STOP_STATUSES:
-                    return backoff(err, self._interval)
+                    return self._stop(err)
                 points, reachable = [], False
+                failed.add(device_id)
             else:
                 self._errors.pop(context, None)
             points.append(status_point(name, kind, model, reachable))
@@ -82,7 +105,8 @@ class Collector:
                 continue
             if reachable:
                 log.info("data pushed", extra={"ctx": {"device": name, "points": len(points)}})
-        return self._interval
+        # Without a list there is nothing to narrow the repeat down to.
+        return self._next(None if unlisted else failed, unlisted or bool(failed))
 
 
 def run(config) -> int:
