@@ -1,0 +1,13 @@
+services:
+  liebherr-data-capture:
+    build: .
+    env_file: .env
+    # So that INFLUX_URL=http://localhost:8086 reaches InfluxDB on this machine.
+    network_mode: host
+    restart: unless-stopped
+    # A request being retried can take longer than the default 10 s.
+    stop_grace_period: 40s
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

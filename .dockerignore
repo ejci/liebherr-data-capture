@@ -1,0 +1,4 @@
+*
+!requirements.txt
+!liebherr_capture/
+**/__pycache__
